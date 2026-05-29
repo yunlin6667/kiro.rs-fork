@@ -50,8 +50,8 @@ impl KiroProvider {
     pub fn with_proxy(token_manager: Arc<MultiTokenManager>, proxy: Option<ProxyConfig>) -> Self {
         let tls_backend = token_manager.config().tls_backend;
         // 预热：构建全局代理对应的 Client
-        let initial_client = build_client(proxy.as_ref(), 720, tls_backend)
-            .expect("创建 HTTP 客户端失败");
+        let initial_client =
+            build_client(proxy.as_ref(), 720, tls_backend).expect("创建 HTTP 客户端失败");
         let mut cache = HashMap::new();
         cache.insert(proxy.clone(), initial_client);
 
@@ -98,7 +98,10 @@ impl KiroProvider {
 
     /// 获取 API 基础域名（使用 config 级 api_region）
     pub fn base_domain(&self) -> String {
-        format!("q.{}.amazonaws.com", self.token_manager.config().effective_api_region())
+        format!(
+            "q.{}.amazonaws.com",
+            self.token_manager.config().effective_api_region()
+        )
     }
 
     /// 获取凭据级 API 基础 URL
@@ -179,7 +182,10 @@ impl KiroProvider {
             reqwest::header::USER_AGENT,
             HeaderValue::from_str(&user_agent).unwrap(),
         );
-        headers.insert(HOST, HeaderValue::from_str(&self.base_domain_for(&ctx.credentials)).unwrap());
+        headers.insert(
+            HOST,
+            HeaderValue::from_str(&self.base_domain_for(&ctx.credentials)).unwrap(),
+        );
         headers.insert(
             "amz-sdk-invocation-id",
             HeaderValue::from_str(&Uuid::new_v4().to_string()).unwrap(),
@@ -224,7 +230,10 @@ impl KiroProvider {
             HeaderValue::from_str(&x_amz_user_agent).unwrap(),
         );
         headers.insert("user-agent", HeaderValue::from_str(&user_agent).unwrap());
-        headers.insert("host", HeaderValue::from_str(&self.base_domain_for(&ctx.credentials)).unwrap());
+        headers.insert(
+            "host",
+            HeaderValue::from_str(&self.base_domain_for(&ctx.credentials)).unwrap(),
+        );
         headers.insert(
             "amz-sdk-invocation-id",
             HeaderValue::from_str(&Uuid::new_v4().to_string()).unwrap(),
@@ -716,5 +725,95 @@ mod tests {
     fn test_is_monthly_request_limit_false() {
         let body = r#"{"message":"nope","reason":"DAILY_REQUEST_COUNT"}"#;
         assert!(!KiroProvider::is_monthly_request_limit(body));
+    }
+
+    // ============ extract_model_from_request 边界测试 ============
+
+    #[test]
+    fn test_extract_model_valid_request() {
+        let body = r#"{
+            "conversationState": {
+                "currentMessage": {
+                    "userInputMessage": {
+                        "modelId": "claude-opus-4-20250514"
+                    }
+                }
+            }
+        }"#;
+        assert_eq!(
+            KiroProvider::extract_model_from_request(body),
+            Some("claude-opus-4-20250514".to_string())
+        );
+    }
+
+    #[test]
+    fn test_extract_model_missing_conversation_state() {
+        let body = r#"{"otherField": "value"}"#;
+        assert_eq!(KiroProvider::extract_model_from_request(body), None);
+    }
+
+    #[test]
+    fn test_extract_model_missing_current_message() {
+        let body = r#"{"conversationState": {}}"#;
+        assert_eq!(KiroProvider::extract_model_from_request(body), None);
+    }
+
+    #[test]
+    fn test_extract_model_missing_user_input_message() {
+        let body = r#"{"conversationState": {"currentMessage": {}}}"#;
+        assert_eq!(KiroProvider::extract_model_from_request(body), None);
+    }
+
+    #[test]
+    fn test_extract_model_missing_model_id() {
+        let body = r#"{"conversationState": {"currentMessage": {"userInputMessage": {}}}}"#;
+        assert_eq!(KiroProvider::extract_model_from_request(body), None);
+    }
+
+    #[test]
+    fn test_extract_model_model_id_is_number() {
+        let body =
+            r#"{"conversationState": {"currentMessage": {"userInputMessage": {"modelId": 42}}}}"#;
+        // modelId is not a string → None
+        assert_eq!(KiroProvider::extract_model_from_request(body), None);
+    }
+
+    #[test]
+    fn test_extract_model_invalid_json() {
+        assert_eq!(KiroProvider::extract_model_from_request("not json"), None);
+    }
+
+    #[test]
+    fn test_extract_model_empty_string() {
+        assert_eq!(KiroProvider::extract_model_from_request(""), None);
+    }
+
+    #[test]
+    fn test_extract_model_empty_model_id() {
+        let body =
+            r#"{"conversationState": {"currentMessage": {"userInputMessage": {"modelId": ""}}}}"#;
+        assert_eq!(
+            KiroProvider::extract_model_from_request(body),
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn test_extract_model_with_extra_fields() {
+        let body = r#"{
+            "conversationState": {
+                "history": [],
+                "currentMessage": {
+                    "userInputMessage": {
+                        "modelId": "claude-sonnet-4-20250514",
+                        "content": "Hello"
+                    }
+                }
+            }
+        }"#;
+        assert_eq!(
+            KiroProvider::extract_model_from_request(body),
+            Some("claude-sonnet-4-20250514".to_string())
+        );
     }
 }
