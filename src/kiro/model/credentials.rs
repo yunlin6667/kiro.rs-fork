@@ -855,4 +855,345 @@ mod tests {
         let result = creds.effective_proxy(None);
         assert_eq!(result, None);
     }
+
+    // ============ 凭据级代理边界测试 ============
+
+    #[test]
+    fn test_effective_proxy_direct_mixed_case() {
+        let global = ProxyConfig::new("http://global:8080");
+        let mut creds = KiroCredentials::default();
+        creds.proxy_url = Some("DiReCt".to_string());
+        assert_eq!(creds.effective_proxy(Some(&global)), None);
+    }
+
+    #[test]
+    fn test_effective_proxy_username_only_no_password() {
+        let mut creds = KiroCredentials::default();
+        creds.proxy_url = Some("http://proxy:3128".to_string());
+        creds.proxy_username = Some("user".to_string());
+        creds.proxy_password = None;
+
+        let result = creds.effective_proxy(None);
+        // Auth requires both username AND password; should get proxy without auth
+        assert_eq!(result, Some(ProxyConfig::new("http://proxy:3128")));
+    }
+
+    #[test]
+    fn test_effective_proxy_password_only_no_username() {
+        let mut creds = KiroCredentials::default();
+        creds.proxy_url = Some("http://proxy:3128".to_string());
+        creds.proxy_username = None;
+        creds.proxy_password = Some("pass".to_string());
+
+        let result = creds.effective_proxy(None);
+        assert_eq!(result, Some(ProxyConfig::new("http://proxy:3128")));
+    }
+
+    #[test]
+    fn test_effective_proxy_empty_url_string() {
+        let global = ProxyConfig::new("http://global:8080");
+        let mut creds = KiroCredentials::default();
+        creds.proxy_url = Some(String::new());
+
+        let result = creds.effective_proxy(Some(&global));
+        // Empty string is not "direct", so it creates a ProxyConfig with empty url
+        assert_eq!(result, Some(ProxyConfig::new("")));
+    }
+
+    #[test]
+    fn test_effective_proxy_socks5_protocol() {
+        let mut creds = KiroCredentials::default();
+        creds.proxy_url = Some("socks5://127.0.0.1:1080".to_string());
+        creds.proxy_username = Some("u".to_string());
+        creds.proxy_password = Some("p".to_string());
+
+        let result = creds.effective_proxy(None);
+        let expected = ProxyConfig::new("socks5://127.0.0.1:1080").with_auth("u", "p");
+        assert_eq!(result, Some(expected));
+    }
+
+    #[test]
+    fn test_effective_proxy_global_with_auth_cloned() {
+        let global = ProxyConfig::new("http://global:8080").with_auth("guser", "gpass");
+        let creds = KiroCredentials::default();
+
+        let result = creds.effective_proxy(Some(&global));
+        assert_eq!(result, Some(global));
+    }
+
+    #[test]
+    fn test_effective_proxy_credential_overrides_global_with_auth() {
+        let global = ProxyConfig::new("http://global:8080").with_auth("guser", "gpass");
+        let mut creds = KiroCredentials::default();
+        creds.proxy_url = Some("http://local:1234".to_string());
+
+        let result = creds.effective_proxy(Some(&global));
+        // Credential proxy wins, no auth since cred has no auth fields
+        assert_eq!(result, Some(ProxyConfig::new("http://local:1234")));
+    }
+
+    // ============ 代理字段序列化测试 ============
+
+    #[test]
+    fn test_proxy_fields_serialized_when_present() {
+        let mut creds = KiroCredentials::default();
+        creds.refresh_token = Some("test".to_string());
+        creds.proxy_url = Some("http://proxy:3128".to_string());
+        creds.proxy_username = Some("user".to_string());
+        creds.proxy_password = Some("pass".to_string());
+
+        let json = creds.to_pretty_json().unwrap();
+        assert!(json.contains("proxyUrl"));
+        assert!(json.contains("proxyUsername"));
+        assert!(json.contains("proxyPassword"));
+    }
+
+    #[test]
+    fn test_proxy_fields_not_serialized_when_none() {
+        let mut creds = KiroCredentials::default();
+        creds.refresh_token = Some("test".to_string());
+
+        let json = creds.to_pretty_json().unwrap();
+        assert!(!json.contains("proxyUrl"));
+        assert!(!json.contains("proxyUsername"));
+        assert!(!json.contains("proxyPassword"));
+    }
+
+    #[test]
+    fn test_proxy_fields_parsing_from_json() {
+        let json = r#"{
+            "refreshToken": "test",
+            "proxyUrl": "socks5://proxy:1080",
+            "proxyUsername": "admin",
+            "proxyPassword": "secret"
+        }"#;
+        let creds = KiroCredentials::from_json(json).unwrap();
+        assert_eq!(creds.proxy_url, Some("socks5://proxy:1080".to_string()));
+        assert_eq!(creds.proxy_username, Some("admin".to_string()));
+        assert_eq!(creds.proxy_password, Some("secret".to_string()));
+    }
+
+    #[test]
+    fn test_proxy_fields_backward_compat() {
+        // Old format without proxy fields should parse fine
+        let json = r#"{"refreshToken": "test"}"#;
+        let creds = KiroCredentials::from_json(json).unwrap();
+        assert_eq!(creds.proxy_url, None);
+        assert_eq!(creds.proxy_username, None);
+        assert_eq!(creds.proxy_password, None);
+    }
+
+    #[test]
+    fn test_proxy_roundtrip() {
+        let mut original = KiroCredentials::default();
+        original.refresh_token = Some("r".to_string());
+        original.proxy_url = Some("http://p:8080".to_string());
+        original.proxy_username = Some("u".to_string());
+        original.proxy_password = Some("p".to_string());
+
+        let json = original.to_pretty_json().unwrap();
+        let parsed = KiroCredentials::from_json(&json).unwrap();
+
+        assert_eq!(parsed.proxy_url, original.proxy_url);
+        assert_eq!(parsed.proxy_username, original.proxy_username);
+        assert_eq!(parsed.proxy_password, original.proxy_password);
+    }
+
+    // ============ supports_opus 边界测试 ============
+
+    #[test]
+    fn test_supports_opus_none_subscription_allows() {
+        let creds = KiroCredentials::default();
+        assert!(creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_free_lowercase() {
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some("kiro free".to_string());
+        assert!(!creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_free_uppercase() {
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some("KIRO FREE".to_string());
+        assert!(!creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_free_mixed_case() {
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some("Kiro Free".to_string());
+        assert!(!creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_pro_plus_allows() {
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some("KIRO PRO+".to_string());
+        assert!(creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_pro_allows() {
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some("KIRO PRO".to_string());
+        assert!(creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_empty_string_allows() {
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some(String::new());
+        // Empty string doesn't contain "FREE", so it allows
+        assert!(creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_free_trial_rejects() {
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some("KIRO FREE TRIAL".to_string());
+        assert!(!creds.supports_opus());
+    }
+
+    #[test]
+    fn test_supports_opus_freestyle_rejects() {
+        // "Freestyle" contains "free" — verify it's also rejected
+        let mut creds = KiroCredentials::default();
+        creds.subscription_title = Some("Freestyle Plan".to_string());
+        assert!(!creds.supports_opus());
+    }
+
+    // ============ subscription_title 序列化测试 ============
+
+    #[test]
+    fn test_subscription_title_serialized_when_present() {
+        let mut creds = KiroCredentials::default();
+        creds.refresh_token = Some("test".to_string());
+        creds.subscription_title = Some("KIRO PRO+".to_string());
+
+        let json = creds.to_pretty_json().unwrap();
+        assert!(json.contains("subscriptionTitle"));
+        assert!(json.contains("KIRO PRO+"));
+    }
+
+    #[test]
+    fn test_subscription_title_not_serialized_when_none() {
+        let mut creds = KiroCredentials::default();
+        creds.refresh_token = Some("test".to_string());
+
+        let json = creds.to_pretty_json().unwrap();
+        assert!(!json.contains("subscriptionTitle"));
+    }
+
+    #[test]
+    fn test_subscription_title_parsing_from_json() {
+        let json = r#"{"refreshToken": "test", "subscriptionTitle": "KIRO FREE"}"#;
+        let creds = KiroCredentials::from_json(json).unwrap();
+        assert_eq!(creds.subscription_title, Some("KIRO FREE".to_string()));
+    }
+
+    #[test]
+    fn test_subscription_title_backward_compat() {
+        let json = r#"{"refreshToken": "test"}"#;
+        let creds = KiroCredentials::from_json(json).unwrap();
+        assert_eq!(creds.subscription_title, None);
+    }
+
+    // ============ CredentialsConfig 边界测试 ============
+
+    #[test]
+    fn test_credentials_config_empty_array() {
+        let json = "[]";
+        let config: CredentialsConfig = serde_json::from_str(json).unwrap();
+        assert!(config.is_empty());
+        assert_eq!(config.len(), 0);
+        assert!(config.is_multiple());
+    }
+
+    #[test]
+    fn test_credentials_config_single_is_never_empty() {
+        let json = r#"{"refreshToken": "t"}"#;
+        let config: CredentialsConfig = serde_json::from_str(json).unwrap();
+        assert!(!config.is_empty());
+        assert_eq!(config.len(), 1);
+        assert!(!config.is_multiple());
+    }
+
+    #[test]
+    fn test_credentials_config_single_into_sorted() {
+        let json = r#"{"refreshToken": "t", "authMethod": "builder-id"}"#;
+        let config: CredentialsConfig = serde_json::from_str(json).unwrap();
+        let list = config.into_sorted_credentials();
+        assert_eq!(list.len(), 1);
+        // builder-id should be canonicalized to idc
+        assert_eq!(list[0].auth_method, Some("idc".to_string()));
+    }
+
+    #[test]
+    fn test_credentials_config_sorting_same_priority() {
+        let json = r#"[
+            {"refreshToken": "t1", "priority": 0},
+            {"refreshToken": "t2", "priority": 0},
+            {"refreshToken": "t3", "priority": 0}
+        ]"#;
+        let config: CredentialsConfig = serde_json::from_str(json).unwrap();
+        let list = config.into_sorted_credentials();
+        assert_eq!(list.len(), 3);
+        // Stable sort: original order preserved for same priority
+        assert_eq!(list[0].refresh_token, Some("t1".to_string()));
+        assert_eq!(list[1].refresh_token, Some("t2".to_string()));
+        assert_eq!(list[2].refresh_token, Some("t3".to_string()));
+    }
+
+    // ============ canonicalize_auth_method 边界测试 ============
+
+    #[test]
+    fn test_canonicalize_auth_method_iam() {
+        let mut creds = KiroCredentials::default();
+        creds.auth_method = Some("IAM".to_string());
+        creds.canonicalize_auth_method();
+        assert_eq!(creds.auth_method, Some("idc".to_string()));
+    }
+
+    #[test]
+    fn test_canonicalize_auth_method_builder_id() {
+        let mut creds = KiroCredentials::default();
+        creds.auth_method = Some("Builder-ID".to_string());
+        creds.canonicalize_auth_method();
+        assert_eq!(creds.auth_method, Some("idc".to_string()));
+    }
+
+    #[test]
+    fn test_canonicalize_auth_method_social_unchanged() {
+        let mut creds = KiroCredentials::default();
+        creds.auth_method = Some("social".to_string());
+        creds.canonicalize_auth_method();
+        assert_eq!(creds.auth_method, Some("social".to_string()));
+    }
+
+    #[test]
+    fn test_canonicalize_auth_method_none_noop() {
+        let mut creds = KiroCredentials::default();
+        creds.auth_method = None;
+        creds.canonicalize_auth_method();
+        assert_eq!(creds.auth_method, None);
+    }
+
+    // ============ from_json 错误路径测试 ============
+
+    #[test]
+    fn test_from_json_invalid_json() {
+        let result = KiroCredentials::from_json("not valid json");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_from_json_empty_object() {
+        let creds = KiroCredentials::from_json("{}").unwrap();
+        assert_eq!(creds.refresh_token, None);
+        assert_eq!(creds.access_token, None);
+        assert_eq!(creds.priority, 0);
+    }
 }

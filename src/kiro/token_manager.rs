@@ -1399,7 +1399,8 @@ impl MultiTokenManager {
         };
 
         let effective_proxy = credentials.effective_proxy(self.proxy.as_ref());
-        let usage_limits = get_usage_limits(&credentials, &self.config, &token, effective_proxy.as_ref()).await?;
+        let usage_limits =
+            get_usage_limits(&credentials, &self.config, &token, effective_proxy.as_ref()).await?;
 
         // 更新订阅等级到凭据（仅在发生变化时持久化）
         if let Some(subscription_title) = usage_limits.subscription_title() {
@@ -1408,8 +1409,7 @@ impl MultiTokenManager {
                 if let Some(entry) = entries.iter_mut().find(|e| e.id == id) {
                     let old_title = entry.credentials.subscription_title.clone();
                     if old_title.as_deref() != Some(subscription_title) {
-                        entry.credentials.subscription_title =
-                            Some(subscription_title.to_string());
+                        entry.credentials.subscription_title = Some(subscription_title.to_string());
                         tracing::info!(
                             "凭据 #{} 订阅等级已更新: {:?} -> {}",
                             id,
@@ -1863,21 +1863,14 @@ mod tests {
 
     #[test]
     fn test_set_load_balancing_mode_persists_to_config_file() {
-        let config_path = std::env::temp_dir().join(format!(
-            "kiro-load-balancing-{}.json",
-            uuid::Uuid::new_v4()
-        ));
+        let config_path =
+            std::env::temp_dir().join(format!("kiro-load-balancing-{}.json", uuid::Uuid::new_v4()));
         std::fs::write(&config_path, r#"{"loadBalancingMode":"priority"}"#).unwrap();
 
         let config = Config::load(&config_path).unwrap();
-        let manager = MultiTokenManager::new(
-            config,
-            vec![KiroCredentials::default()],
-            None,
-            None,
-            false,
-        )
-        .unwrap();
+        let manager =
+            MultiTokenManager::new(config, vec![KiroCredentials::default()], None, None, false)
+                .unwrap();
 
         manager
             .set_load_balancing_mode("balanced".to_string())
@@ -1951,7 +1944,12 @@ mod tests {
         manager.report_quota_exhausted(2);
         assert_eq!(manager.available_count(), 0);
 
-        let err = manager.acquire_context(None).await.err().unwrap().to_string();
+        let err = manager
+            .acquire_context(None)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
             err.contains("所有凭据均已禁用"),
             "错误应提示所有凭据禁用，实际: {}",
@@ -2111,5 +2109,311 @@ mod tests {
 
         assert_eq!(credentials.effective_auth_region(&config), "auth-only");
         assert_eq!(credentials.effective_api_region(&config), "api-only");
+    }
+
+    // ============ Opus 模型过滤测试 ============
+
+    #[test]
+    fn test_select_next_credential_opus_filters_free() {
+        let config = Config::default();
+        let mut free_cred = KiroCredentials::default();
+        free_cred.subscription_title = Some("KIRO FREE".to_string());
+
+        let mut pro_cred = KiroCredentials::default();
+        pro_cred.subscription_title = Some("KIRO PRO+".to_string());
+
+        let manager =
+            MultiTokenManager::new(config, vec![free_cred, pro_cred], None, None, false).unwrap();
+
+        // opus model → should skip the free credential
+        let result = manager.select_next_credential(Some("claude-opus-4-20250514"));
+        assert!(result.is_some());
+        let (id, cred) = result.unwrap();
+        assert_eq!(cred.subscription_title, Some("KIRO PRO+".to_string()));
+        assert_eq!(id, 2); // second credential (IDs start at 1)
+    }
+
+    #[test]
+    fn test_select_next_credential_opus_all_free_returns_none() {
+        let config = Config::default();
+        let mut free1 = KiroCredentials::default();
+        free1.subscription_title = Some("KIRO FREE".to_string());
+        let mut free2 = KiroCredentials::default();
+        free2.subscription_title = Some("kiro free".to_string());
+
+        let manager =
+            MultiTokenManager::new(config, vec![free1, free2], None, None, false).unwrap();
+
+        let result = manager.select_next_credential(Some("claude-opus-4"));
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_select_next_credential_non_opus_allows_free() {
+        let config = Config::default();
+        let mut free_cred = KiroCredentials::default();
+        free_cred.subscription_title = Some("KIRO FREE".to_string());
+
+        let manager = MultiTokenManager::new(config, vec![free_cred], None, None, false).unwrap();
+
+        // sonnet model → free account should be allowed
+        let result = manager.select_next_credential(Some("claude-sonnet-4-20250514"));
+        assert!(result.is_some());
+    }
+
+    #[test]
+    fn test_select_next_credential_none_model_allows_free() {
+        let config = Config::default();
+        let mut free_cred = KiroCredentials::default();
+        free_cred.subscription_title = Some("KIRO FREE".to_string());
+
+        let manager = MultiTokenManager::new(config, vec![free_cred], None, None, false).unwrap();
+
+        // None model (e.g. MCP call) → should not filter
+        let result = manager.select_next_credential(None);
+        assert!(result.is_some());
+    }
+
+    #[test]
+    fn test_select_next_credential_opus_unknown_subscription_allowed() {
+        let config = Config::default();
+        let cred = KiroCredentials::default();
+        // subscription_title is None → allowed (first-time user, not yet fetched)
+
+        let manager = MultiTokenManager::new(config, vec![cred], None, None, false).unwrap();
+
+        let result = manager.select_next_credential(Some("claude-opus-4"));
+        assert!(result.is_some());
+    }
+
+    #[test]
+    fn test_select_next_credential_opus_case_insensitive_model_name() {
+        let config = Config::default();
+        let mut free_cred = KiroCredentials::default();
+        free_cred.subscription_title = Some("KIRO FREE".to_string());
+
+        let manager = MultiTokenManager::new(config, vec![free_cred], None, None, false).unwrap();
+
+        // "OPUS" in uppercase in model name should still filter
+        let result = manager.select_next_credential(Some("Claude-OPUS-4"));
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_select_next_credential_opus_priority_respected() {
+        let mut config = Config::default();
+        config.load_balancing_mode = "priority".to_string();
+
+        let mut pro1 = KiroCredentials::default();
+        pro1.subscription_title = Some("KIRO PRO+".to_string());
+        pro1.priority = 10;
+
+        let mut pro2 = KiroCredentials::default();
+        pro2.subscription_title = Some("KIRO PRO".to_string());
+        pro2.priority = 1;
+
+        let mut free = KiroCredentials::default();
+        free.subscription_title = Some("KIRO FREE".to_string());
+        free.priority = 0; // highest priority but free
+
+        let manager =
+            MultiTokenManager::new(config, vec![pro1, pro2, free], None, None, false).unwrap();
+
+        // opus → free is filtered, pro2 (priority=1) should be chosen over pro1 (priority=10)
+        let result = manager.select_next_credential(Some("opus-model"));
+        assert!(result.is_some());
+        let (_, cred) = result.unwrap();
+        assert_eq!(cred.priority, 1);
+    }
+
+    #[test]
+    fn test_select_next_credential_skips_disabled() {
+        let config = Config::default();
+        let cred1 = KiroCredentials::default();
+        let cred2 = KiroCredentials::default();
+
+        let manager =
+            MultiTokenManager::new(config, vec![cred1, cred2], None, None, false).unwrap();
+
+        // Disable credential 1
+        manager.report_quota_exhausted(1);
+
+        let result = manager.select_next_credential(None);
+        assert!(result.is_some());
+        let (id, _) = result.unwrap();
+        assert_eq!(id, 2);
+    }
+
+    #[test]
+    fn test_select_next_credential_all_disabled_returns_none() {
+        let config = Config::default();
+        let cred = KiroCredentials::default();
+
+        let manager = MultiTokenManager::new(config, vec![cred], None, None, false).unwrap();
+
+        manager.report_quota_exhausted(1);
+
+        let result = manager.select_next_credential(None);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_select_next_credential_balanced_mode() {
+        let mut config = Config::default();
+        config.load_balancing_mode = "balanced".to_string();
+
+        let mut cred1 = KiroCredentials::default();
+        cred1.subscription_title = Some("KIRO PRO".to_string());
+        let mut cred2 = KiroCredentials::default();
+        cred2.subscription_title = Some("KIRO PRO".to_string());
+
+        let manager =
+            MultiTokenManager::new(config, vec![cred1, cred2], None, None, false).unwrap();
+
+        // In balanced mode, both should be selectable (least-used)
+        let result = manager.select_next_credential(Some("opus-model"));
+        assert!(result.is_some());
+    }
+
+    // ============ acquire_context 错误路径测试 ============
+
+    #[tokio::test]
+    async fn test_acquire_context_no_credentials() {
+        let config = Config::default();
+        let manager = MultiTokenManager::new(config, vec![], None, None, false).unwrap();
+
+        let err = manager.acquire_context(None).await;
+        assert!(err.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_acquire_context_opus_all_free_balanced_fails() {
+        let mut config = Config::default();
+        // balanced mode uses select_next_credential which filters by model
+        config.load_balancing_mode = "balanced".to_string();
+
+        let mut free = KiroCredentials::default();
+        free.subscription_title = Some("KIRO FREE".to_string());
+        free.access_token = Some("token".to_string());
+        free.expires_at = Some((Utc::now() + Duration::hours(1)).to_rfc3339());
+
+        let manager = MultiTokenManager::new(config, vec![free], None, None, false).unwrap();
+
+        // All credentials are free, opus model requested in balanced mode → should fail
+        let err = manager.acquire_context(Some("claude-opus-4")).await;
+        assert!(err.is_err());
+    }
+
+    // ============ 并发访问测试 ============
+
+    #[tokio::test]
+    async fn test_concurrent_acquire_context_no_panic() {
+        let config = Config::default();
+        let mut cred = KiroCredentials::default();
+        cred.access_token = Some("t1".to_string());
+        cred.expires_at = Some((Utc::now() + Duration::hours(1)).to_rfc3339());
+
+        let manager = std::sync::Arc::new(
+            MultiTokenManager::new(config, vec![cred], None, None, false).unwrap(),
+        );
+
+        let mut handles = vec![];
+        for _ in 0..10 {
+            let m = manager.clone();
+            handles.push(tokio::spawn(async move {
+                let _ = m.acquire_context(None).await;
+            }));
+        }
+
+        for h in handles {
+            h.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn test_concurrent_select_next_credential_no_panic() {
+        let config = Config::default();
+        let mut cred1 = KiroCredentials::default();
+        cred1.subscription_title = Some("KIRO PRO".to_string());
+        let mut cred2 = KiroCredentials::default();
+        cred2.subscription_title = Some("KIRO FREE".to_string());
+
+        let manager = std::sync::Arc::new(
+            MultiTokenManager::new(config, vec![cred1, cred2], None, None, false).unwrap(),
+        );
+
+        let mut threads = vec![];
+        for _ in 0..10 {
+            let m = manager.clone();
+            threads.push(std::thread::spawn(move || {
+                let _ = m.select_next_credential(Some("opus-model"));
+            }));
+        }
+
+        for t in threads {
+            t.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn test_concurrent_report_failure_and_select() {
+        let config = Config::default();
+        let cred1 = KiroCredentials::default();
+        let cred2 = KiroCredentials::default();
+
+        let manager = std::sync::Arc::new(
+            MultiTokenManager::new(config, vec![cred1, cred2], None, None, false).unwrap(),
+        );
+
+        let mut threads = vec![];
+        for i in 0..10 {
+            let m = manager.clone();
+            threads.push(std::thread::spawn(move || {
+                if i % 2 == 0 {
+                    m.report_failure(1);
+                } else {
+                    let _ = m.select_next_credential(None);
+                }
+            }));
+        }
+
+        for t in threads {
+            t.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_acquire_context_with_opus_filter() {
+        let config = Config::default();
+        let mut pro = KiroCredentials::default();
+        pro.subscription_title = Some("KIRO PRO+".to_string());
+        pro.access_token = Some("t".to_string());
+        pro.expires_at = Some((Utc::now() + Duration::hours(1)).to_rfc3339());
+
+        let mut free = KiroCredentials::default();
+        free.subscription_title = Some("KIRO FREE".to_string());
+        free.access_token = Some("t2".to_string());
+        free.expires_at = Some((Utc::now() + Duration::hours(1)).to_rfc3339());
+
+        let manager = std::sync::Arc::new(
+            MultiTokenManager::new(config, vec![pro, free], None, None, false).unwrap(),
+        );
+
+        let mut handles = vec![];
+        for i in 0..10 {
+            let m = manager.clone();
+            handles.push(tokio::spawn(async move {
+                let model = if i % 2 == 0 {
+                    Some("claude-opus-4")
+                } else {
+                    Some("claude-sonnet-4")
+                };
+                let _ = m.acquire_context(model).await;
+            }));
+        }
+
+        for h in handles {
+            h.await.unwrap();
+        }
     }
 }

@@ -726,4 +726,484 @@ mod tests {
         assert!(summary.contains("https://example.com"));
         assert!(summary.contains("This is a test snippet"));
     }
+
+    // ============ UTF-8 截断边界测试 ============
+
+    #[test]
+    fn test_generate_search_summary_snippet_exactly_200_chars() {
+        let snippet = "a".repeat(200);
+        let results = WebSearchResults {
+            results: vec![WebSearchResult {
+                title: "T".to_string(),
+                url: "https://x.com".to_string(),
+                snippet: Some(snippet.clone()),
+                published_date: None,
+                id: None,
+                domain: None,
+                max_verbatim_word_limit: None,
+                public_domain: None,
+            }],
+            total_results: Some(1),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        // 200 chars exactly → no truncation, no "..."
+        assert!(summary.contains(&snippet));
+        assert!(!summary.contains("..."));
+    }
+
+    #[test]
+    fn test_generate_search_summary_snippet_201_chars_truncated() {
+        let snippet = "b".repeat(201);
+        let results = WebSearchResults {
+            results: vec![WebSearchResult {
+                title: "T".to_string(),
+                url: "https://x.com".to_string(),
+                snippet: Some(snippet),
+                published_date: None,
+                id: None,
+                domain: None,
+                max_verbatim_word_limit: None,
+                public_domain: None,
+            }],
+            total_results: Some(1),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        assert!(summary.contains("..."));
+        // Should contain exactly 200 'b's + "..."
+        assert!(summary.contains(&format!("{}...", "b".repeat(200))));
+    }
+
+    #[test]
+    fn test_generate_search_summary_chinese_multibyte_truncation() {
+        // Each Chinese character is 3 bytes in UTF-8; 201 characters → 603 bytes
+        // The old code `snippet[..200]` would panic at byte 200 (mid-character)
+        let snippet: String = std::iter::repeat('中').take(201).collect();
+        let results = WebSearchResults {
+            results: vec![WebSearchResult {
+                title: "T".to_string(),
+                url: "https://x.com".to_string(),
+                snippet: Some(snippet),
+                published_date: None,
+                id: None,
+                domain: None,
+                max_verbatim_word_limit: None,
+                public_domain: None,
+            }],
+            total_results: Some(1),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        assert!(summary.contains("..."));
+        let expected_prefix: String = std::iter::repeat('中').take(200).collect();
+        assert!(summary.contains(&expected_prefix));
+    }
+
+    #[test]
+    fn test_generate_search_summary_emoji_4byte_truncation() {
+        // Emoji is 4 bytes each in UTF-8
+        let snippet: String = std::iter::repeat('🦀').take(201).collect();
+        let results = WebSearchResults {
+            results: vec![WebSearchResult {
+                title: "T".to_string(),
+                url: "https://x.com".to_string(),
+                snippet: Some(snippet),
+                published_date: None,
+                id: None,
+                domain: None,
+                max_verbatim_word_limit: None,
+                public_domain: None,
+            }],
+            total_results: Some(1),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        assert!(summary.contains("..."));
+    }
+
+    #[test]
+    fn test_generate_search_summary_mixed_multibyte_at_boundary() {
+        // Mix of ASCII (1 byte) and 3-byte chars near the 200-char boundary
+        let mut snippet = String::new();
+        for i in 0..250 {
+            if i % 3 == 0 {
+                snippet.push('日');
+            } else {
+                snippet.push('a');
+            }
+        }
+        let results = WebSearchResults {
+            results: vec![WebSearchResult {
+                title: "T".to_string(),
+                url: "https://x.com".to_string(),
+                snippet: Some(snippet.clone()),
+                published_date: None,
+                id: None,
+                domain: None,
+                max_verbatim_word_limit: None,
+                public_domain: None,
+            }],
+            total_results: Some(1),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        assert!(summary.contains("..."));
+        // Verify the truncated portion is valid UTF-8 by the fact that it's in the summary
+        let expected_prefix: String = snippet.chars().take(200).collect();
+        assert!(summary.contains(&expected_prefix));
+    }
+
+    #[test]
+    fn test_generate_search_summary_empty_snippet() {
+        let results = WebSearchResults {
+            results: vec![WebSearchResult {
+                title: "T".to_string(),
+                url: "https://x.com".to_string(),
+                snippet: Some(String::new()),
+                published_date: None,
+                id: None,
+                domain: None,
+                max_verbatim_word_limit: None,
+                public_domain: None,
+            }],
+            total_results: Some(1),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        // Empty snippet should not cause issues, no "..." appended
+        assert!(!summary.contains("..."));
+    }
+
+    #[test]
+    fn test_generate_search_summary_snippet_none() {
+        let results = WebSearchResults {
+            results: vec![WebSearchResult {
+                title: "T".to_string(),
+                url: "https://x.com".to_string(),
+                snippet: None,
+                published_date: None,
+                id: None,
+                domain: None,
+                max_verbatim_word_limit: None,
+                public_domain: None,
+            }],
+            total_results: Some(1),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        assert!(summary.contains("T"));
+        assert!(summary.contains("https://x.com"));
+    }
+
+    #[test]
+    fn test_generate_search_summary_no_results() {
+        let summary = generate_search_summary("test query", &None);
+        assert!(summary.contains("No results found"));
+    }
+
+    #[test]
+    fn test_generate_search_summary_empty_results_vec() {
+        let results = WebSearchResults {
+            results: vec![],
+            total_results: Some(0),
+            query: Some("q".to_string()),
+            error: None,
+        };
+
+        let summary = generate_search_summary("q", &Some(results));
+        // No results iterated, but no crash
+        assert!(summary.contains("search results for"));
+    }
+
+    // ============ extract_search_query 边界测试 ============
+
+    #[test]
+    fn test_extract_search_query_empty_messages() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![],
+            stream: true,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+
+        assert_eq!(extract_search_query(&req), None);
+    }
+
+    #[test]
+    fn test_extract_search_query_empty_string_content() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!(""),
+            }],
+            stream: true,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+
+        // Empty query → returns None
+        assert_eq!(extract_search_query(&req), None);
+    }
+
+    #[test]
+    fn test_extract_search_query_prefix_only() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!("Perform a web search for the query: "),
+            }],
+            stream: true,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+
+        // After stripping prefix, query is empty → returns None
+        assert_eq!(extract_search_query(&req), None);
+    }
+
+    #[test]
+    fn test_extract_search_query_non_text_block_type() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!([{
+                    "type": "image",
+                    "source": {"type": "base64", "data": "abc"}
+                }]),
+            }],
+            stream: true,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+
+        assert_eq!(extract_search_query(&req), None);
+    }
+
+    #[test]
+    fn test_extract_search_query_empty_array_content() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!([]),
+            }],
+            stream: true,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+
+        assert_eq!(extract_search_query(&req), None);
+    }
+
+    #[test]
+    fn test_extract_search_query_numeric_content() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!(42),
+            }],
+            stream: true,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+
+        assert_eq!(extract_search_query(&req), None);
+    }
+
+    // ============ parse_search_results 边界测试 ============
+
+    #[test]
+    fn test_parse_search_results_no_result_field() {
+        let response = McpResponse {
+            error: None,
+            id: "test".to_string(),
+            jsonrpc: "2.0".to_string(),
+            result: None,
+        };
+        assert!(parse_search_results(&response).is_none());
+    }
+
+    #[test]
+    fn test_parse_search_results_empty_content() {
+        let response = McpResponse {
+            error: None,
+            id: "test".to_string(),
+            jsonrpc: "2.0".to_string(),
+            result: Some(McpResult {
+                content: vec![],
+                is_error: false,
+            }),
+        };
+        assert!(parse_search_results(&response).is_none());
+    }
+
+    #[test]
+    fn test_parse_search_results_non_text_content_type() {
+        let response = McpResponse {
+            error: None,
+            id: "test".to_string(),
+            jsonrpc: "2.0".to_string(),
+            result: Some(McpResult {
+                content: vec![McpContent {
+                    content_type: "image".to_string(),
+                    text: "{}".to_string(),
+                }],
+                is_error: false,
+            }),
+        };
+        assert!(parse_search_results(&response).is_none());
+    }
+
+    #[test]
+    fn test_parse_search_results_invalid_json_text() {
+        let response = McpResponse {
+            error: None,
+            id: "test".to_string(),
+            jsonrpc: "2.0".to_string(),
+            result: Some(McpResult {
+                content: vec![McpContent {
+                    content_type: "text".to_string(),
+                    text: "not valid json {{{".to_string(),
+                }],
+                is_error: false,
+            }),
+        };
+        assert!(parse_search_results(&response).is_none());
+    }
+
+    // ============ has_web_search_tool 边界测试 ============
+
+    #[test]
+    fn test_has_web_search_tool_none_tools() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!("test"),
+            }],
+            stream: true,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+        assert!(!has_web_search_tool(&req));
+    }
+
+    #[test]
+    fn test_has_web_search_tool_empty_vec() {
+        use crate::anthropic::types::Message;
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!("test"),
+            }],
+            stream: true,
+            system: None,
+            tools: Some(vec![]),
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+        assert!(!has_web_search_tool(&req));
+    }
+
+    #[test]
+    fn test_has_web_search_tool_single_non_websearch() {
+        use crate::anthropic::types::{Message, Tool};
+
+        let req = MessagesRequest {
+            model: "claude-sonnet-4".to_string(),
+            max_tokens: 1024,
+            messages: vec![Message {
+                role: "user".to_string(),
+                content: serde_json::json!("test"),
+            }],
+            stream: true,
+            system: None,
+            tools: Some(vec![Tool {
+                tool_type: None,
+                name: "calculator".to_string(),
+                description: String::new(),
+                input_schema: Default::default(),
+                max_uses: None,
+            }]),
+            tool_choice: None,
+            thinking: None,
+            output_config: None,
+            metadata: None,
+        };
+        assert!(!has_web_search_tool(&req));
+    }
 }
